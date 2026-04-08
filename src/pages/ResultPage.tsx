@@ -1,0 +1,420 @@
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock3,
+  FileText,
+  Home,
+  RotateCcw,
+  Sparkles,
+  TrendingUp,
+  Zap,
+} from "lucide-react";
+import { AIAnalysis, analyzeRehearsalWithAI, loadAISettings } from "../lib/ai";
+import { RehearsalResults, STORAGE_KEYS } from "../lib/rehearsal";
+
+const FORMAL_EXPRESSIONS = [
+  "~하는 바입니다",
+  "~하고자 합니다",
+  "~하는 것입니다",
+  "~에 대해 말씀드리고자",
+  "~임을 알려드립니다",
+  "~하는 바,",
+];
+
+export default function ResultPage() {
+  const navigate = useNavigate();
+  const [results, setResults] = useState<RehearsalResults | null>(null);
+  const [aiAnalysis, setAiAnalysis] = useState<AIAnalysis | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [aiError, setAiError] = useState("");
+
+  useEffect(() => {
+    const rawResults = window.localStorage.getItem(STORAGE_KEYS.results);
+    if (!rawResults) {
+      navigate("/");
+      return;
+    }
+
+    setResults(JSON.parse(rawResults) as RehearsalResults);
+  }, [navigate]);
+
+  const analysis = useMemo(() => {
+    if (!results) {
+      return null;
+    }
+
+    const safeActualMinutes = Math.max(results.actualMinutes, 1 / 60);
+    const longSentences = results.sentences.filter((sentence) => sentence.length > 100);
+    const veryLongSentences = results.sentences.filter(
+      (sentence) => sentence.length > 150,
+    );
+    const awkwardSentences = results.sentences.filter((sentence) =>
+      FORMAL_EXPRESSIONS.some((expression) => sentence.includes(expression)),
+    );
+
+    const charsPerMinute = Math.round(results.script.length / safeActualMinutes);
+    const idealPace = charsPerMinute >= 350 && charsPerMinute <= 500;
+    const tooFast = charsPerMinute > 500;
+    const tooSlow = charsPerMinute < 350;
+    const timeDiff = results.actualMinutes - results.targetMinutes;
+    const isOverTime = timeDiff > 0;
+    const isUnderTime = timeDiff < -0.5;
+
+    return {
+      awkwardSentences,
+      charsPerMinute,
+      idealPace,
+      isOverTime,
+      isUnderTime,
+      longSentences,
+      timeDiff,
+      tooFast,
+      tooSlow,
+      veryLongSentences,
+    };
+  }, [results]);
+
+  const aiSettings = useMemo(() => loadAISettings(), []);
+
+  if (!results || !analysis) {
+    return (
+      <main className="centered-message">
+        <p>결과를 불러오는 중입니다.</p>
+      </main>
+    );
+  }
+
+  const wholeMinutes = Math.floor(results.actualMinutes);
+  const seconds = Math.round((results.actualMinutes % 1) * 60);
+
+  async function handleAnalyzeWithAI() {
+    if (!results || !analysis) {
+      return;
+    }
+
+    setAiError("");
+    setIsAnalyzing(true);
+
+    try {
+      const nextAnalysis = await analyzeRehearsalWithAI(aiSettings, {
+        script: results.script,
+        presentationType: results.presentationType,
+        targetMinutes: results.targetMinutes,
+        actualMinutes: Math.max(results.actualMinutes, 1 / 60),
+        charsPerMinute: analysis.charsPerMinute,
+        pauseTimes: results.pauseTimes,
+        longSentences: analysis.veryLongSentences,
+        awkwardSentences: analysis.awkwardSentences,
+      });
+
+      setAiAnalysis(nextAnalysis);
+    } catch (error) {
+      setAiError(
+        error instanceof Error ? error.message : "AI 분석 실행에 실패했습니다.",
+      );
+    } finally {
+      setIsAnalyzing(false);
+    }
+  }
+
+  return (
+    <main className="page-shell">
+      <section className="sticky-header">
+        <div>
+          <strong>리허설 결과</strong>
+          <p>{results.presentationType}</p>
+        </div>
+        <button className="ghost-button" type="button" onClick={() => navigate("/")}>
+          <Home size={18} />
+          홈으로
+        </button>
+      </section>
+
+      <section className="panel summary-panel">
+        <span className="eyebrow">총 발표 시간</span>
+        <h1>
+          {wholeMinutes}분 {seconds}초
+        </h1>
+        <p>목표 시간 {results.targetMinutes}분</p>
+
+        <div className="summary-badge-row">
+          {analysis.isOverTime ? (
+            <span className="tone-badge tone-warn">
+              <AlertCircle size={16} />
+              {Math.abs(Math.round(analysis.timeDiff))}분 초과
+            </span>
+          ) : analysis.isUnderTime ? (
+            <span className="tone-badge tone-info">
+              <TrendingUp size={16} />
+              {Math.abs(Math.round(analysis.timeDiff))}분 여유
+            </span>
+          ) : (
+            <span className="tone-badge tone-good">
+              <CheckCircle2 size={16} />
+              목표 시간 달성
+            </span>
+          )}
+        </div>
+      </section>
+
+      <section className="metrics-grid">
+        <article className="panel metric-card">
+          <FileText className="metric-icon warn" size={26} />
+          <strong>{analysis.veryLongSentences.length}</strong>
+          <span>매우 긴 문장</span>
+          <small>150자 이상</small>
+        </article>
+        <article className="panel metric-card">
+          <AlertCircle className="metric-icon info" size={26} />
+          <strong>{analysis.awkwardSentences.length}</strong>
+          <span>문어체 표현</span>
+          <small>수정 추천</small>
+        </article>
+        <article className="panel metric-card">
+          <Zap
+            className={`metric-icon ${
+              analysis.idealPace ? "good" : analysis.tooFast ? "danger" : "warn"
+            }`}
+            size={26}
+          />
+          <strong>{analysis.charsPerMinute}</strong>
+          <span>자/분</span>
+          <small>
+            {analysis.idealPace
+              ? "적정 속도"
+              : analysis.tooFast
+                ? "너무 빠름"
+                : "조금 느림"}
+          </small>
+        </article>
+      </section>
+
+      <section className="feedback-stack">
+        <article className="panel feedback-card ai-result-card">
+          <div className="panel-header">
+            <h2>
+              <Sparkles size={18} />
+              GPT 분석
+            </h2>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={handleAnalyzeWithAI}
+              disabled={isAnalyzing}
+            >
+              {isAnalyzing ? "분석 중..." : "AI 분석 실행"}
+            </button>
+          </div>
+
+          {!aiSettings.analysisApiKey && (
+            <p className="helper-text">
+              OpenAI API 키가 없습니다. [`.env.local`](/Users/onigiriman/workspace/presentation-rehearsal-tool/.env.local)
+              에 키를 넣은 뒤 다시 실행하세요.
+            </p>
+          )}
+
+          {aiError && <p className="error-text">{aiError}</p>}
+
+          {aiAnalysis && (
+            <div className="ai-analysis-grid">
+              <div className="sentence-card tone-info-soft">
+                <strong>총평</strong>
+                <p>{aiAnalysis.overallVerdict}</p>
+              </div>
+              <div className="sentence-card tone-warn-soft">
+                <strong>시간 피드백</strong>
+                <p>{aiAnalysis.timeFeedback}</p>
+              </div>
+              <div className="sentence-card tone-info-soft">
+                <strong>속도 피드백</strong>
+                <p>{aiAnalysis.paceFeedback}</p>
+              </div>
+
+              <div className="ai-list-block">
+                <strong>잘한 점</strong>
+                <ul>
+                  {aiAnalysis.strengths.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="ai-list-block">
+                <strong>위험 요소</strong>
+                <ul>
+                  {aiAnalysis.risks.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="ai-list-block">
+                <strong>다음 리허설에서 집중할 점</strong>
+                <ul>
+                  {aiAnalysis.nextRunFocus.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+
+              {aiAnalysis.rewrites.length > 0 && (
+                <div className="ai-list-block full-span">
+                  <strong>AI 문장 다듬기</strong>
+                  <div className="sentence-list">
+                    {aiAnalysis.rewrites.map((rewrite) => (
+                      <div className="sentence-card tone-warn-soft" key={rewrite.original}>
+                        <p>
+                          <strong>원문</strong>
+                          <br />
+                          {rewrite.original}
+                        </p>
+                        <p>
+                          <strong>추천</strong>
+                          <br />
+                          {rewrite.suggestion}
+                        </p>
+                        <small>{rewrite.reason}</small>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="ai-list-block">
+                <strong>다듬은 도입부</strong>
+                <p>{aiAnalysis.polishedOpening}</p>
+              </div>
+
+              <div className="ai-list-block">
+                <strong>다듬은 마무리</strong>
+                <p>{aiAnalysis.polishedClosing}</p>
+              </div>
+            </div>
+          )}
+        </article>
+
+        {(analysis.isOverTime || analysis.isUnderTime) && (
+          <article className="panel feedback-card">
+            <h2>
+              <Clock3 size={18} />
+              시간 관리 피드백
+            </h2>
+            {analysis.isOverTime ? (
+              <>
+                <p>목표 시간보다 {Math.abs(Math.round(analysis.timeDiff))}분 초과했습니다.</p>
+                <ul>
+                  <li>긴 문장을 줄이거나 부가 설명을 덜어내세요.</li>
+                  <li>핵심 문장 앞뒤의 군더더기를 없애면 시간이 바로 줄어듭니다.</li>
+                  <li>전환 문장은 짧게, 핵심 근거는 명확하게 말하는 편이 좋습니다.</li>
+                </ul>
+              </>
+            ) : (
+              <>
+                <p>목표 시간보다 {Math.abs(Math.round(analysis.timeDiff))}분 짧습니다.</p>
+                <ul>
+                  <li>중요 포인트에 예시를 조금 더 붙일 수 있습니다.</li>
+                  <li>핵심 문장 뒤에 근거 한 줄을 보강하면 밀도가 좋아집니다.</li>
+                  <li>청중이 이해해야 하는 용어는 한 번 더 풀어 설명해보세요.</li>
+                </ul>
+              </>
+            )}
+          </article>
+        )}
+
+        {analysis.veryLongSentences.length > 0 && (
+          <article className="panel feedback-card">
+            <h2>
+              <FileText size={18} />
+              길어서 줄이면 좋은 문장
+            </h2>
+            <div className="sentence-list">
+              {analysis.veryLongSentences.slice(0, 3).map((sentence) => (
+                <div className="sentence-card tone-warn-soft" key={sentence}>
+                  <p>{sentence}</p>
+                  <small>{sentence.length}자, 두 문장으로 나누는 편이 자연스럽습니다.</small>
+                </div>
+              ))}
+            </div>
+          </article>
+        )}
+
+        {analysis.awkwardSentences.length > 0 && (
+          <article className="panel feedback-card">
+            <h2>
+              <AlertCircle size={18} />
+              말하기 어려운 문어체 표현
+            </h2>
+            <div className="sentence-list">
+              {analysis.awkwardSentences.slice(0, 3).map((sentence) => (
+                <div className="sentence-card tone-info-soft" key={sentence}>
+                  <p>{sentence}</p>
+                  <small>더 짧고 직접적인 구어체 표현으로 바꾸는 편이 좋습니다.</small>
+                </div>
+              ))}
+            </div>
+            <ul>
+              <li>"~하는 바입니다" 대신 "~합니다"</li>
+              <li>"~하고자 합니다" 대신 "~하겠습니다"</li>
+              <li>"~하는 것입니다" 대신 "~입니다"</li>
+            </ul>
+          </article>
+        )}
+
+        {(analysis.tooFast || analysis.tooSlow) && (
+          <article className="panel feedback-card">
+            <h2>
+              <Zap size={18} />
+              말하기 속도
+            </h2>
+            {analysis.tooFast ? (
+              <>
+                <p>말하는 속도가 다소 빠릅니다. 현재 {analysis.charsPerMinute}자/분입니다.</p>
+                <ul>
+                  <li>적정 속도는 350자에서 500자/분 사이입니다.</li>
+                  <li>중요한 문장 끝에서 반 박자 쉬어가면 속도가 안정됩니다.</li>
+                  <li>호흡이 급해지면 청중도 따라오기 어려워집니다.</li>
+                </ul>
+              </>
+            ) : (
+              <>
+                <p>말하는 속도가 조금 느립니다. 현재 {analysis.charsPerMinute}자/분입니다.</p>
+                <ul>
+                  <li>핵심이 아닌 연결 문장은 더 간결하게 줄여보세요.</li>
+                  <li>확신 있는 문장은 말끝을 흐리지 않는 편이 좋습니다.</li>
+                  <li>불필요한 망설임을 줄이면 전달력이 함께 올라갑니다.</li>
+                </ul>
+              </>
+            )}
+          </article>
+        )}
+
+        {analysis.longSentences.length === 0 &&
+          analysis.awkwardSentences.length === 0 &&
+          analysis.idealPace &&
+          !analysis.isOverTime &&
+          !analysis.isUnderTime && (
+            <article className="panel celebration-card">
+              <CheckCircle2 size={24} />
+              <div>
+                <h2>훌륭합니다.</h2>
+                <p>대본 구조, 시간, 속도 모두 안정적입니다. 실전에서도 그대로 가져가도 됩니다.</p>
+              </div>
+            </article>
+          )}
+      </section>
+
+      <section className="action-row">
+        <button className="primary-button large" type="button" onClick={() => navigate("/rehearsal")}>
+          <RotateCcw size={18} />
+          다시 리허설
+        </button>
+        <button className="secondary-button large" type="button" onClick={() => navigate("/")}>
+          <FileText size={18} />
+          대본 수정하기
+        </button>
+      </section>
+    </main>
+  );
+}

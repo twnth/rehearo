@@ -1,4 +1,4 @@
-# Presentation Rehearsal Tool
+# Rehearo(Presentation Rehearsal Tool)
 
 발표는 늘 비슷하게 망합니다. 시간이 오버되거나, 문장이 길어지거나, 도입부가 어색하거나, 막상 입으로 읽으면 대본이 사람 말을 배신합니다.
 

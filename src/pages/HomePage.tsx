@@ -5,7 +5,11 @@ import {
   loadAISettings,
   synthesizeSpeech,
 } from "../lib/ai";
-import { splitSentences, STORAGE_KEYS } from "../lib/rehearsal";
+import {
+  getStoredBoolean,
+  splitSentences,
+  STORAGE_KEYS,
+} from "../lib/rehearsal";
 
 const SAMPLE_SCRIPT = `안녕하세요. 오늘 발표를 맡은 김철수입니다.
 
@@ -45,6 +49,7 @@ export default function HomePage() {
   const [presentationType, setPresentationType] = useState(
     PRESENTATION_TYPES[0],
   );
+  const [silenceDetectionMode, setSilenceDetectionMode] = useState(false);
   const [isGeneratingPreview, setIsGeneratingPreview] = useState(false);
   const [previewAudioUrl, setPreviewAudioUrl] = useState<string | null>(null);
   const [aiError, setAiError] = useState("");
@@ -72,6 +77,10 @@ export default function HomePage() {
     if (savedPresentationType) {
       setPresentationType(savedPresentationType);
     }
+
+    setSilenceDetectionMode(
+      getStoredBoolean(STORAGE_KEYS.silenceDetectionMode, false),
+    );
   }, []);
 
   useEffect(() => {
@@ -110,6 +119,10 @@ export default function HomePage() {
     window.localStorage.setItem(
       STORAGE_KEYS.presentationType,
       presentationType,
+    );
+    window.localStorage.setItem(
+      STORAGE_KEYS.silenceDetectionMode,
+      String(silenceDetectionMode),
     );
 
     navigate("/rehearsal");
@@ -229,6 +242,27 @@ export default function HomePage() {
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div className="field-block">
+              <label htmlFor="silence-detection-mode">무음 감지 모드</label>
+              <button
+                id="silence-detection-mode"
+                className={`toggle-button ${
+                  silenceDetectionMode ? "toggle-button-on" : ""
+                }`}
+                type="button"
+                aria-pressed={silenceDetectionMode}
+                onClick={() => setSilenceDetectionMode((previous) => !previous)}
+              >
+                <span className="toggle-track">
+                  <span className="toggle-thumb" />
+                </span>
+                <span>{silenceDetectionMode ? "켜짐" : "꺼짐"}</span>
+              </button>
+              <p className="helper-note">
+                켜면 긴 무음 구간을 따로 기록해서 결과 화면에 보여줍니다.
+              </p>
             </div>
           </div>
 

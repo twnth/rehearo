@@ -13,9 +13,12 @@ import { loadAISettings, synthesizeSpeech } from "../lib/ai";
 import { saveRecordingBlob } from "../lib/audioStore";
 import {
   formatClock,
+  getLongestSilenceMs,
+  getStoredBoolean,
   getStoredNumber,
   RehearsalResults,
   saveResults,
+  SilenceSegment,
   splitSentences,
   STORAGE_KEYS,
 } from "../lib/rehearsal";
@@ -27,6 +30,8 @@ export default function RehearsalPage() {
   const [targetMinutes, setTargetMinutes] = useState(5);
   const [sentences, setSentences] = useState<string[]>([]);
   const [currentSentenceIndex, setCurrentSentenceIndex] = useState(0);
+  const [silenceDetectionModeEnabled, setSilenceDetectionModeEnabled] =
+    useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [elapsedMilliseconds, setElapsedMilliseconds] = useState(0);
@@ -41,6 +46,14 @@ export default function RehearsalPage() {
   const currentSentenceRef = useRef<HTMLDivElement | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordingMimeTypeRef = useRef("audio/webm");
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const audioSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const silenceCheckIntervalRef = useRef<number | null>(null);
+  const currentSilenceStartedAtRef = useRef<number | null>(null);
+  const silenceSegmentsRef = useRef<SilenceSegment[]>([]);
+  const elapsedMillisecondsRef = useRef(0);
+  const isPausedRef = useRef(false);
 
   useEffect(() => {
     const savedScript = window.localStorage.getItem(STORAGE_KEYS.script) ?? "";
@@ -55,6 +68,9 @@ export default function RehearsalPage() {
     setPresentationType(
       window.localStorage.getItem(STORAGE_KEYS.presentationType) ?? "회사 발표",
     );
+    setSilenceDetectionModeEnabled(
+      getStoredBoolean(STORAGE_KEYS.silenceDetectionMode, false),
+    );
     setSentences(splitSentences(savedScript));
 
     if (
@@ -64,6 +80,14 @@ export default function RehearsalPage() {
       setRecordingSupported(false);
     }
   }, [navigate]);
+
+  useEffect(() => {
+    elapsedMillisecondsRef.current = elapsedMilliseconds;
+  }, [elapsedMilliseconds]);
+
+  useEffect(() => {
+    isPausedRef.current = isPaused;
+  }, [isPaused]);
 
   useEffect(() => {
     if (currentSentenceRef.current) {
@@ -100,6 +124,7 @@ export default function RehearsalPage() {
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
       }
+      stopSilenceMonitoring();
       void stopRecording({ persist: false });
       if (speechUrl) {
         URL.revokeObjectURL(speechUrl);
@@ -133,9 +158,110 @@ export default function RehearsalPage() {
       recorderRef.current = recorder;
       recorder.start();
       setIsRecording(true);
+      if (silenceDetectionModeEnabled) {
+        await startSilenceMonitoring(stream);
+      }
     } catch {
       setRecordingSupported(false);
       window.alert("마이크 권한을 얻지 못해 녹음 없이 진행합니다.");
+    }
+  }
+
+  async function startSilenceMonitoring(stream: MediaStream) {
+    stopSilenceMonitoring();
+
+    const audioContext = new window.AudioContext();
+    const analyser = audioContext.createAnalyser();
+    analyser.fftSize = 2048;
+    const source = audioContext.createMediaStreamSource(stream);
+    source.connect(analyser);
+
+    audioContextRef.current = audioContext;
+    analyserRef.current = analyser;
+    audioSourceRef.current = source;
+    silenceSegmentsRef.current = [];
+    currentSilenceStartedAtRef.current = null;
+
+    const data = new Uint8Array(analyser.fftSize);
+    const silenceThreshold = 0.018;
+    const minimumSilenceDurationMs = 1200;
+
+    silenceCheckIntervalRef.current = window.setInterval(() => {
+      if (isPausedRef.current) {
+        finalizeCurrentSilence();
+        return;
+      }
+
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+
+      for (const value of data) {
+        const normalized = value / 128 - 1;
+        sum += normalized * normalized;
+      }
+
+      const rms = Math.sqrt(sum / data.length);
+      const currentTime = elapsedMillisecondsRef.current;
+
+      if (rms < silenceThreshold) {
+        if (currentSilenceStartedAtRef.current === null) {
+          currentSilenceStartedAtRef.current = currentTime;
+        }
+        return;
+      }
+
+      const silenceStartedAt = currentSilenceStartedAtRef.current;
+      if (silenceStartedAt === null) {
+        return;
+      }
+
+      const durationMs = currentTime - silenceStartedAt;
+      if (durationMs >= minimumSilenceDurationMs) {
+        silenceSegmentsRef.current.push({
+          startMs: silenceStartedAt,
+          endMs: currentTime,
+          durationMs,
+        });
+      }
+      currentSilenceStartedAtRef.current = null;
+    }, 200);
+  }
+
+  function finalizeCurrentSilence() {
+    const silenceStartedAt = currentSilenceStartedAtRef.current;
+    if (silenceStartedAt === null) {
+      return;
+    }
+
+    const currentTime = elapsedMillisecondsRef.current;
+    const durationMs = currentTime - silenceStartedAt;
+    if (durationMs >= 1200) {
+      silenceSegmentsRef.current.push({
+        startMs: silenceStartedAt,
+        endMs: currentTime,
+        durationMs,
+      });
+    }
+
+    currentSilenceStartedAtRef.current = null;
+  }
+
+  function stopSilenceMonitoring() {
+    finalizeCurrentSilence();
+
+    if (silenceCheckIntervalRef.current !== null) {
+      window.clearInterval(silenceCheckIntervalRef.current);
+      silenceCheckIntervalRef.current = null;
+    }
+
+    audioSourceRef.current?.disconnect();
+    analyserRef.current?.disconnect();
+    audioSourceRef.current = null;
+    analyserRef.current = null;
+
+    if (audioContextRef.current) {
+      void audioContextRef.current.close();
+      audioContextRef.current = null;
     }
   }
 
@@ -147,6 +273,7 @@ export default function RehearsalPage() {
 
     const persist = options?.persist ?? true;
     const stream = recorder.stream;
+    stopSilenceMonitoring();
 
     const finalize = async () => {
       stream.getTracks().forEach((track) => track.stop());
@@ -222,6 +349,10 @@ export default function RehearsalPage() {
       sentences,
       pauseTimes,
       completedAt: new Date().toISOString(),
+      silenceDetectionModeEnabled,
+      silenceSegments: silenceSegmentsRef.current,
+      silenceSegmentCount: silenceSegmentsRef.current.length,
+      longestSilenceMs: getLongestSilenceMs(silenceSegmentsRef.current),
       audioBlobId: recordingMeta?.audioBlobId,
       audioMimeType: recordingMeta?.audioMimeType,
       audioByteLength: recordingMeta?.audioByteLength,
@@ -349,6 +480,12 @@ export default function RehearsalPage() {
             </>
           )}
         </div>
+
+        {silenceDetectionModeEnabled && (
+          <p className="helper-note">
+            무음 감지 모드가 켜져 있습니다. 긴 침묵 구간을 결과에 따로 기록합니다.
+          </p>
+        )}
 
         <div className="ai-actions rehearsal-actions">
           <button

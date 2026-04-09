@@ -194,6 +194,54 @@ select:focus {
   font-weight: 600;
 }
 
+.toggle-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 0.75rem 1rem;
+  border-radius: 16px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgba(248, 250, 252, 0.96);
+  color: #111827;
+  font-weight: 600;
+}
+
+.toggle-button-on {
+  background: rgba(47, 84, 235, 0.08);
+  border-color: rgba(47, 84, 235, 0.22);
+  color: #1d4ed8;
+}
+
+.toggle-track {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.14);
+  transition: background 160ms ease;
+}
+
+.toggle-button-on .toggle-track {
+  background: rgba(47, 84, 235, 0.55);
+}
+
+.toggle-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.16);
+  transition: transform 160ms ease;
+}
+
+.toggle-button-on .toggle-thumb {
+  transform: translateX(18px);
+}
+
 .script-input {
   min-height: 320px;
   resize: vertical;
@@ -440,6 +488,12 @@ select:focus {
   font-weight: 600;
 }
 
+.warning-text {
+  margin-top: 12px;
+  color: #b54708;
+  font-weight: 600;
+}
+
 .audio-panel {
   display: grid;
   gap: 8px;
@@ -481,6 +535,10 @@ select:focus {
 .metrics-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   margin: 18px 0;
+}
+
+.compact-grid {
+  margin: 12px 0 0;
 }
 
 .metric-card {

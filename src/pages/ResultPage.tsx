@@ -22,6 +22,7 @@ import {
 } from "../lib/ai";
 import { loadRecordingBlob } from "../lib/audioStore";
 import {
+  assessTranscriptQuality,
   countFillerWords,
   estimateScriptCoveragePercent,
   RehearsalResults,
@@ -38,6 +39,8 @@ const FORMAL_EXPRESSIONS = [
   "~하는 바,",
 ];
 
+const MIN_DURATION_FOR_PACE_ANALYSIS_MINUTES = 10 / 60;
+
 export default function ResultPage() {
   const navigate = useNavigate();
   const [results, setResults] = useState<RehearsalResults | null>(null);
@@ -47,6 +50,7 @@ export default function ResultPage() {
   const [isAudioAnalyzing, setIsAudioAnalyzing] = useState(false);
   const [aiError, setAiError] = useState("");
   const [audioError, setAudioError] = useState("");
+  const [audioWarning, setAudioWarning] = useState("");
   const [recordingUrl, setRecordingUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -96,6 +100,8 @@ export default function ResultPage() {
     }
 
     const safeActualMinutes = Math.max(results.actualMinutes, 1 / 60);
+    const canMeasurePace =
+      results.actualMinutes >= MIN_DURATION_FOR_PACE_ANALYSIS_MINUTES;
     const longSentences = results.sentences.filter((sentence) => sentence.length > 100);
     const veryLongSentences = results.sentences.filter(
       (sentence) => sentence.length > 150,
@@ -104,16 +110,20 @@ export default function ResultPage() {
       FORMAL_EXPRESSIONS.some((expression) => sentence.includes(expression)),
     );
 
-    const charsPerMinute = Math.round(results.script.length / safeActualMinutes);
-    const idealPace = charsPerMinute >= 350 && charsPerMinute <= 500;
-    const tooFast = charsPerMinute > 500;
-    const tooSlow = charsPerMinute < 350;
+    const charsPerMinute = canMeasurePace
+      ? Math.round(results.script.length / safeActualMinutes)
+      : null;
+    const idealPace =
+      charsPerMinute !== null && charsPerMinute >= 350 && charsPerMinute <= 500;
+    const tooFast = charsPerMinute !== null && charsPerMinute > 500;
+    const tooSlow = charsPerMinute !== null && charsPerMinute < 350;
     const timeDiff = results.actualMinutes - results.targetMinutes;
     const isOverTime = timeDiff > 0;
     const isUnderTime = timeDiff < -0.5;
 
     return {
       awkwardSentences,
+      canMeasurePace,
       charsPerMinute,
       idealPace,
       isOverTime,
@@ -151,7 +161,7 @@ export default function ResultPage() {
         presentationType: currentResults.presentationType,
         targetMinutes: currentResults.targetMinutes,
         actualMinutes: Math.max(currentResults.actualMinutes, 1 / 60),
-        charsPerMinute: currentAnalysis.charsPerMinute,
+        charsPerMinute: currentAnalysis.charsPerMinute ?? 0,
         pauseTimes: currentResults.pauseTimes,
         longSentences: currentAnalysis.veryLongSentences,
         awkwardSentences: currentAnalysis.awkwardSentences,
@@ -174,6 +184,7 @@ export default function ResultPage() {
     }
 
     setAudioError("");
+    setAudioWarning("");
     setIsAudioAnalyzing(true);
 
     try {
@@ -183,14 +194,46 @@ export default function ResultPage() {
         throw new Error("저장된 오디오 파일을 찾지 못했습니다.");
       }
 
-      const transcript = await transcribeRecordedAudio(aiSettings, blob, {
+      const firstTranscript = await transcribeRecordedAudio(aiSettings, blob, {
         language: "ko",
         prompt: currentResults.script.slice(0, 1200),
       });
 
-      const transcriptCharsPerMinute = Math.round(
-        transcript.length / Math.max(currentResults.actualMinutes, 1 / 60),
+      const firstAssessment = assessTranscriptQuality(
+        currentResults.script,
+        firstTranscript,
+        currentResults.actualMinutes,
       );
+
+      let transcript = firstTranscript;
+      let transcriptRetried = false;
+      let finalAssessment = firstAssessment;
+
+      if (firstAssessment.isSuspicious) {
+        transcriptRetried = true;
+        const retryTranscript = await transcribeRecordedAudio(aiSettings, blob, {
+          language: "ko",
+          prompt: `이 오디오는 한국어 발표 리허설입니다. 불필요한 정리나 요약 없이 실제 들리는 한국어 발화를 그대로 전사하세요. 아래는 참고용 예상 대본 일부입니다.\n${currentResults.script.slice(0, 1600)}`,
+        });
+
+        const retryAssessment = assessTranscriptQuality(
+          currentResults.script,
+          retryTranscript,
+          currentResults.actualMinutes,
+        );
+
+        if (retryAssessment.score >= firstAssessment.score) {
+          transcript = retryTranscript;
+          finalAssessment = retryAssessment;
+        }
+      }
+
+      const transcriptCharsPerMinute =
+        currentResults.actualMinutes >= MIN_DURATION_FOR_PACE_ANALYSIS_MINUTES
+          ? Math.round(
+              transcript.length / Math.max(currentResults.actualMinutes, 1 / 60),
+            )
+          : 0;
       const fillerCount = countFillerWords(transcript);
       const scriptCoveragePercent = estimateScriptCoveragePercent(
         currentResults.script,
@@ -204,10 +247,21 @@ export default function ResultPage() {
         fillerCount,
         scriptCoveragePercent,
         transcribedAt: new Date().toISOString(),
+        transcriptQualityScore: finalAssessment.score,
+        transcriptWarning: finalAssessment.isSuspicious
+          ? finalAssessment.reasons.join(" ")
+          : undefined,
+        transcriptRetried,
       };
 
       saveResults(updatedResults);
       setResults(updatedResults);
+
+      if (finalAssessment.isSuspicious) {
+        setAudioWarning(
+          `STT 결과가 다소 불안정할 수 있습니다. ${finalAssessment.reasons.join(" ")}`,
+        );
+      }
 
       const nextSpeechAnalysis = await analyzeRecordedSpeechWithAI(aiSettings, {
         script: currentResults.script,
@@ -287,21 +341,58 @@ export default function ResultPage() {
         <article className="panel metric-card">
           <Zap
             className={`metric-icon ${
-              analysis.idealPace ? "good" : analysis.tooFast ? "danger" : "warn"
+              !currentAnalysis.canMeasurePace
+                ? "warn"
+                : currentAnalysis.idealPace
+                  ? "good"
+                  : currentAnalysis.tooFast
+                    ? "danger"
+                    : "warn"
             }`}
             size={26}
           />
-          <strong>{analysis.charsPerMinute}</strong>
+          <strong>
+            {currentAnalysis.charsPerMinute === null
+              ? "-"
+              : currentAnalysis.charsPerMinute}
+          </strong>
           <span>자/분</span>
           <small>
-            {analysis.idealPace
+            {!currentAnalysis.canMeasurePace
+              ? "측정 시간 부족"
+              : currentAnalysis.idealPace
               ? "적정 속도"
-              : analysis.tooFast
+              : currentAnalysis.tooFast
                 ? "너무 빠름"
                 : "조금 느림"}
           </small>
         </article>
       </section>
+
+      {currentResults.silenceDetectionModeEnabled && (
+        <section className="panel feedback-card">
+          <h2>
+            <Mic size={18} />
+            무음 감지 모드
+          </h2>
+          <div className="metrics-grid compact-grid">
+            <article className="panel metric-card compact-metric">
+              <strong>{currentResults.silenceSegmentCount ?? 0}</strong>
+              <span>긴 무음 구간</span>
+            </article>
+            <article className="panel metric-card compact-metric">
+              <strong>
+                {Math.round((currentResults.longestSilenceMs ?? 0) / 100) / 10}초
+              </strong>
+              <span>가장 긴 무음</span>
+            </article>
+          </div>
+          <p className="helper-text">
+            무음 감지 모드는 약 1.2초 이상 이어진 조용한 구간만 기록합니다.
+            발표 중 호흡, 멈춤, 생각 정리를 대략적으로 보는 용도입니다.
+          </p>
+        </section>
+      )}
 
       <section className="feedback-stack">
         <article className="panel feedback-card ai-result-card">
@@ -335,11 +426,16 @@ export default function ResultPage() {
           )}
 
           {audioError && <p className="error-text">{audioError}</p>}
+          {audioWarning && <p className="warning-text">{audioWarning}</p>}
 
           {results.transcript && (
             <div className="ai-analysis-grid">
               <div className="panel metric-card compact-metric">
-                <strong>{results.transcriptCharsPerMinute ?? 0}</strong>
+                <strong>
+                  {currentResults.transcriptCharsPerMinute
+                    ? currentResults.transcriptCharsPerMinute
+                    : "-"}
+                </strong>
                 <span>실제 발화 자/분</span>
               </div>
               <div className="panel metric-card compact-metric">
@@ -350,10 +446,21 @@ export default function ResultPage() {
                 <strong>{results.scriptCoveragePercent ?? 0}%</strong>
                 <span>대본 대비 발화량</span>
               </div>
+              <div className="panel metric-card compact-metric">
+                <strong>{results.transcriptQualityScore ?? 100}</strong>
+                <span>STT 신뢰 점수</span>
+              </div>
 
               <div className="ai-list-block full-span">
                 <strong>전사 결과</strong>
                 <p className="transcript-block">{results.transcript}</p>
+                {results.transcriptWarning && (
+                  <small className="warning-text">
+                    {results.transcriptRetried
+                      ? `재전사 1회 수행. ${results.transcriptWarning}`
+                      : results.transcriptWarning}
+                  </small>
+                )}
               </div>
 
               {speechAnalysis && (
@@ -602,6 +709,19 @@ export default function ResultPage() {
                 </ul>
               </>
             )}
+          </article>
+        )}
+
+        {!currentAnalysis.canMeasurePace && (
+          <article className="panel feedback-card">
+            <h2>
+              <Zap size={18} />
+              말하기 속도
+            </h2>
+            <p>
+              리허설 시간이 너무 짧아서 자/분 계산을 생략했습니다. 최소 10초 이상
+              읽어야 속도 지표가 의미 있게 나옵니다.
+            </p>
           </article>
         )}
 

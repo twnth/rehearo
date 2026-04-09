@@ -499,6 +499,10 @@ select:focus {
   display: block;
 }
 
+.compact-metric {
+  padding: 18px;
+}
+
 .metric-card span {
   color: #344054;
 }
@@ -583,6 +587,11 @@ select:focus {
 
 .sentence-card small {
   color: #667085;
+}
+
+.transcript-block {
+  white-space: pre-wrap;
+  line-height: 1.75;
 }
 
 .tone-warn-soft {

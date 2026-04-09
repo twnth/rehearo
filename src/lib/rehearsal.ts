@@ -13,6 +13,15 @@ export interface RehearsalResults {
   sentences: string[];
   pauseTimes: number[];
   completedAt: string;
+  audioBlobId?: string;
+  audioMimeType?: string;
+  audioByteLength?: number;
+  audioDurationSeconds?: number;
+  transcript?: string;
+  transcriptCharsPerMinute?: number;
+  fillerCount?: number;
+  scriptCoveragePercent?: number;
+  transcribedAt?: string;
 }
 
 export function splitSentences(script: string) {
@@ -49,4 +58,31 @@ export function getStoredNumber(key: string, fallback: number) {
 
 export function saveResults(results: RehearsalResults) {
   window.localStorage.setItem(STORAGE_KEYS.results, JSON.stringify(results));
+}
+
+export function normalizeForComparison(text: string) {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function countFillerWords(text: string) {
+  const matches = text.match(/(음+|어+|그러니까|그니까|약간|뭐랄까|일단|이제)/gu);
+  return matches ? matches.length : 0;
+}
+
+export function estimateScriptCoveragePercent(script: string, transcript: string) {
+  const normalizedScript = normalizeForComparison(script).replace(/\s/g, "");
+  const normalizedTranscript = normalizeForComparison(transcript).replace(/\s/g, "");
+
+  if (!normalizedScript.length) {
+    return 0;
+  }
+
+  return Math.min(
+    100,
+    Math.round((normalizedTranscript.length / normalizedScript.length) * 100),
+  );
 }

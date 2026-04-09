@@ -249,7 +249,6 @@ export default function HomePage() {
             <Sparkles size={16} />
             OpenAI 연동
           </div>
-          <span className="helper-note">키만 `.env.local`에서 읽습니다.</span>
         </div>
 
         <div className="settings-grid">
@@ -288,16 +287,6 @@ export default function HomePage() {
             </div>
           </div>
         </div>
-
-        <p className="helper-text">
-          GPT 분석은 결과 페이지에서 실행됩니다. TTS는 코드에 정의된 기본
-          voice로 대본 앞부분 세 문장을 미리 재생합니다. AI가 생성한 음성이라는 점을
-          사용자에게 명시해야 합니다.
-        </p>
-        <p className="helper-note">
-          설정 파일은 [`.env.local`](/Users/onigiriman/workspace/presentation-rehearsal-tool/.env.local)
-          입니다.
-        </p>
 
         {aiError && <p className="error-text">{aiError}</p>}
 

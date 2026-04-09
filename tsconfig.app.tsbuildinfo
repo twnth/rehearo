@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/router.tsx","./src/vite-env.d.ts","./src/lib/ai.ts","./src/lib/rehearsal.ts","./src/pages/homepage.tsx","./src/pages/rehearsalpage.tsx","./src/pages/resultpage.tsx"],"version":"5.9.3"}
+{"root":["./src/app.tsx","./src/main.tsx","./src/router.tsx","./src/vite-env.d.ts","./src/lib/ai.ts","./src/lib/audiostore.ts","./src/lib/rehearsal.ts","./src/pages/homepage.tsx","./src/pages/rehearsalpage.tsx","./src/pages/resultpage.tsx"],"version":"5.9.3"}

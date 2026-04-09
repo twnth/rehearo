@@ -6,13 +6,28 @@ import {
   Clock3,
   FileText,
   Home,
+  Mic,
   RotateCcw,
   Sparkles,
   TrendingUp,
   Zap,
 } from "lucide-react";
-import { AIAnalysis, analyzeRehearsalWithAI, loadAISettings } from "../lib/ai";
-import { RehearsalResults, STORAGE_KEYS } from "../lib/rehearsal";
+import {
+  AIAnalysis,
+  analyzeRehearsalWithAI,
+  analyzeRecordedSpeechWithAI,
+  loadAISettings,
+  SpeechAnalysis,
+  transcribeRecordedAudio,
+} from "../lib/ai";
+import { loadRecordingBlob } from "../lib/audioStore";
+import {
+  countFillerWords,
+  estimateScriptCoveragePercent,
+  RehearsalResults,
+  saveResults,
+  STORAGE_KEYS,
+} from "../lib/rehearsal";
 
 const FORMAL_EXPRESSIONS = [
   "~하는 바입니다",
@@ -27,8 +42,12 @@ export default function ResultPage() {
   const navigate = useNavigate();
   const [results, setResults] = useState<RehearsalResults | null>(null);
   const [aiAnalysis, setAiAnalysis] = useState<AIAnalysis | null>(null);
+  const [speechAnalysis, setSpeechAnalysis] = useState<SpeechAnalysis | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isAudioAnalyzing, setIsAudioAnalyzing] = useState(false);
   const [aiError, setAiError] = useState("");
+  const [audioError, setAudioError] = useState("");
+  const [recordingUrl, setRecordingUrl] = useState<string | null>(null);
 
   useEffect(() => {
     const rawResults = window.localStorage.getItem(STORAGE_KEYS.results);
@@ -39,6 +58,37 @@ export default function ResultPage() {
 
     setResults(JSON.parse(rawResults) as RehearsalResults);
   }, [navigate]);
+
+  useEffect(() => {
+    if (!results?.audioBlobId) {
+      return;
+    }
+
+    let active = true;
+    let nextUrl: string | null = null;
+
+    void loadRecordingBlob(results.audioBlobId)
+      .then((blob) => {
+        if (!active || !blob) {
+          return;
+        }
+
+        nextUrl = URL.createObjectURL(blob);
+        setRecordingUrl(nextUrl);
+      })
+      .catch(() => {
+        if (active) {
+          setRecordingUrl(null);
+        }
+      });
+
+    return () => {
+      active = false;
+      if (nextUrl) {
+        URL.revokeObjectURL(nextUrl);
+      }
+    };
+  }, [results?.audioBlobId]);
 
   const analysis = useMemo(() => {
     if (!results) {
@@ -86,27 +136,25 @@ export default function ResultPage() {
     );
   }
 
-  const wholeMinutes = Math.floor(results.actualMinutes);
-  const seconds = Math.round((results.actualMinutes % 1) * 60);
+  const currentResults = results;
+  const currentAnalysis = analysis;
+  const wholeMinutes = Math.floor(currentResults.actualMinutes);
+  const seconds = Math.round((currentResults.actualMinutes % 1) * 60);
 
   async function handleAnalyzeWithAI() {
-    if (!results || !analysis) {
-      return;
-    }
-
     setAiError("");
     setIsAnalyzing(true);
 
     try {
       const nextAnalysis = await analyzeRehearsalWithAI(aiSettings, {
-        script: results.script,
-        presentationType: results.presentationType,
-        targetMinutes: results.targetMinutes,
-        actualMinutes: Math.max(results.actualMinutes, 1 / 60),
-        charsPerMinute: analysis.charsPerMinute,
-        pauseTimes: results.pauseTimes,
-        longSentences: analysis.veryLongSentences,
-        awkwardSentences: analysis.awkwardSentences,
+        script: currentResults.script,
+        presentationType: currentResults.presentationType,
+        targetMinutes: currentResults.targetMinutes,
+        actualMinutes: Math.max(currentResults.actualMinutes, 1 / 60),
+        charsPerMinute: currentAnalysis.charsPerMinute,
+        pauseTimes: currentResults.pauseTimes,
+        longSentences: currentAnalysis.veryLongSentences,
+        awkwardSentences: currentAnalysis.awkwardSentences,
       });
 
       setAiAnalysis(nextAnalysis);
@@ -116,6 +164,70 @@ export default function ResultPage() {
       );
     } finally {
       setIsAnalyzing(false);
+    }
+  }
+
+  async function handleAnalyzeAudio() {
+    if (!currentResults.audioBlobId) {
+      setAudioError("이 리허설에는 저장된 마이크 녹음이 없습니다.");
+      return;
+    }
+
+    setAudioError("");
+    setIsAudioAnalyzing(true);
+
+    try {
+      const blob = await loadRecordingBlob(currentResults.audioBlobId);
+
+      if (!blob) {
+        throw new Error("저장된 오디오 파일을 찾지 못했습니다.");
+      }
+
+      const transcript = await transcribeRecordedAudio(aiSettings, blob, {
+        language: "ko",
+        prompt: currentResults.script.slice(0, 1200),
+      });
+
+      const transcriptCharsPerMinute = Math.round(
+        transcript.length / Math.max(currentResults.actualMinutes, 1 / 60),
+      );
+      const fillerCount = countFillerWords(transcript);
+      const scriptCoveragePercent = estimateScriptCoveragePercent(
+        currentResults.script,
+        transcript,
+      );
+
+      const updatedResults: RehearsalResults = {
+        ...currentResults,
+        transcript,
+        transcriptCharsPerMinute,
+        fillerCount,
+        scriptCoveragePercent,
+        transcribedAt: new Date().toISOString(),
+      };
+
+      saveResults(updatedResults);
+      setResults(updatedResults);
+
+      const nextSpeechAnalysis = await analyzeRecordedSpeechWithAI(aiSettings, {
+        script: currentResults.script,
+        presentationType: currentResults.presentationType,
+        targetMinutes: currentResults.targetMinutes,
+        actualMinutes: Math.max(currentResults.actualMinutes, 1 / 60),
+        pauseTimes: currentResults.pauseTimes,
+        transcript,
+        transcriptCharsPerMinute,
+        fillerCount,
+        scriptCoveragePercent,
+      });
+
+      setSpeechAnalysis(nextSpeechAnalysis);
+    } catch (error) {
+      setAudioError(
+        error instanceof Error ? error.message : "오디오 분석 실행에 실패했습니다.",
+      );
+    } finally {
+      setIsAudioAnalyzing(false);
     }
   }
 
@@ -192,6 +304,109 @@ export default function ResultPage() {
       </section>
 
       <section className="feedback-stack">
+        <article className="panel feedback-card ai-result-card">
+          <div className="panel-header">
+            <h2>
+              <Mic size={18} />
+              오디오 분석
+            </h2>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={handleAnalyzeAudio}
+              disabled={isAudioAnalyzing || !results.audioBlobId}
+            >
+              {isAudioAnalyzing ? "전사 및 분석 중..." : "오디오 분석 실행"}
+            </button>
+          </div>
+
+          {!results.audioBlobId && (
+            <p className="helper-text">
+              이 결과에는 저장된 마이크 녹음이 없습니다. 새로 리허설을 진행하면서
+              마이크 권한을 허용해야 오디오 분석을 할 수 있습니다.
+            </p>
+          )}
+
+          {recordingUrl && (
+            <div className="audio-panel">
+              <span className="helper-note">리허설 녹음</span>
+              <audio controls src={recordingUrl} />
+            </div>
+          )}
+
+          {audioError && <p className="error-text">{audioError}</p>}
+
+          {results.transcript && (
+            <div className="ai-analysis-grid">
+              <div className="panel metric-card compact-metric">
+                <strong>{results.transcriptCharsPerMinute ?? 0}</strong>
+                <span>실제 발화 자/분</span>
+              </div>
+              <div className="panel metric-card compact-metric">
+                <strong>{results.fillerCount ?? 0}</strong>
+                <span>필러 표현 추정</span>
+              </div>
+              <div className="panel metric-card compact-metric">
+                <strong>{results.scriptCoveragePercent ?? 0}%</strong>
+                <span>대본 대비 발화량</span>
+              </div>
+
+              <div className="ai-list-block full-span">
+                <strong>전사 결과</strong>
+                <p className="transcript-block">{results.transcript}</p>
+              </div>
+
+              {speechAnalysis && (
+                <>
+                  <div className="sentence-card tone-info-soft">
+                    <strong>전달 총평</strong>
+                    <p>{speechAnalysis.deliverySummary}</p>
+                  </div>
+                  <div className="sentence-card tone-warn-soft">
+                    <strong>속도 피드백</strong>
+                    <p>{speechAnalysis.pacingFeedback}</p>
+                  </div>
+                  <div className="sentence-card tone-info-soft">
+                    <strong>필러 피드백</strong>
+                    <p>{speechAnalysis.fillerFeedback}</p>
+                  </div>
+                  <div className="sentence-card tone-warn-soft">
+                    <strong>대본 일치도</strong>
+                    <p>{speechAnalysis.scriptAlignmentFeedback}</p>
+                  </div>
+
+                  <div className="ai-list-block">
+                    <strong>잘한 점</strong>
+                    <ul>
+                      {speechAnalysis.strengths.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="ai-list-block">
+                    <strong>위험 요소</strong>
+                    <ul>
+                      {speechAnalysis.risks.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="ai-list-block full-span">
+                    <strong>다음 리허설에서 집중할 점</strong>
+                    <ul>
+                      {speechAnalysis.nextRunFocus.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </article>
+
         <article className="panel feedback-card ai-result-card">
           <div className="panel-header">
             <h2>

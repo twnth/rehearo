@@ -5,6 +5,7 @@ import { z } from "zod";
 export const DEFAULT_ANALYSIS_MODEL = "gpt-5.2";
 export const DEFAULT_TTS_VOICE = "marin";
 export const TTS_MODEL = "gpt-4o-mini-tts";
+export const TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe";
 
 export const TTS_VOICES = [
   "alloy",
@@ -40,6 +41,18 @@ export interface AnalysisInput {
   awkwardSentences: string[];
 }
 
+export interface SpeechAnalysisInput {
+  script: string;
+  presentationType: string;
+  targetMinutes: number;
+  actualMinutes: number;
+  pauseTimes: number[];
+  transcript: string;
+  transcriptCharsPerMinute: number;
+  fillerCount: number;
+  scriptCoveragePercent: number;
+}
+
 const sentenceRewriteSchema = z.object({
   original: z.string(),
   suggestion: z.string(),
@@ -58,7 +71,18 @@ const aiAnalysisSchema = z.object({
   polishedClosing: z.string(),
 });
 
+const speechAnalysisSchema = z.object({
+  deliverySummary: z.string(),
+  pacingFeedback: z.string(),
+  fillerFeedback: z.string(),
+  scriptAlignmentFeedback: z.string(),
+  strengths: z.array(z.string()).min(2).max(4),
+  risks: z.array(z.string()).min(2).max(4),
+  nextRunFocus: z.array(z.string()).min(2).max(4),
+});
+
 export type AIAnalysis = z.infer<typeof aiAnalysisSchema>;
+export type SpeechAnalysis = z.infer<typeof speechAnalysisSchema>;
 
 function createClient(apiKey: string) {
   return new OpenAI({
@@ -167,4 +191,82 @@ export async function synthesizeSpeech(
 
   const arrayBuffer = await response.arrayBuffer();
   return new Blob([arrayBuffer], { type: "audio/mpeg" });
+}
+
+export async function transcribeRecordedAudio(
+  settings: AISettings,
+  blob: Blob,
+  options?: {
+    language?: string;
+    prompt?: string;
+  },
+) {
+  ensureApiKey(settings.analysisApiKey);
+
+  const client = createClient(settings.analysisApiKey);
+  const audioFile = new File([blob], "rehearsal-audio.webm", {
+    type: blob.type || "audio/webm",
+  });
+
+  const response = await client.audio.transcriptions.create({
+    file: audioFile,
+    model: TRANSCRIBE_MODEL,
+    language: options?.language ?? "ko",
+    prompt: options?.prompt,
+  });
+
+  return response.text;
+}
+
+export async function analyzeRecordedSpeechWithAI(
+  settings: AISettings,
+  input: SpeechAnalysisInput,
+) {
+  ensureApiKey(settings.analysisApiKey);
+
+  const client = createClient(settings.analysisApiKey);
+
+  const response = await client.responses.parse({
+    model: settings.analysisModel || DEFAULT_ANALYSIS_MODEL,
+    input: [
+      {
+        role: "system",
+        content: [
+          {
+            type: "input_text",
+            text:
+              "당신은 한국어 발표 코치입니다. 사용자의 실제 발화 전사와 원래 대본을 비교해서 전달력, 속도, 필러 표현, 대본 이탈 정도를 평가하세요. 추상적인 격려보다 바로 다음 리허설에서 고칠 수 있는 실전형 피드백을 우선하세요.",
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "input_text",
+            text: JSON.stringify(
+              {
+                actualMinutes: Number(input.actualMinutes.toFixed(2)),
+                fillerCount: input.fillerCount,
+                pauseCount: input.pauseTimes.length,
+                presentationType: input.presentationType,
+                script: input.script,
+                scriptCoveragePercent: input.scriptCoveragePercent,
+                targetMinutes: input.targetMinutes,
+                transcript: input.transcript,
+                transcriptCharsPerMinute: input.transcriptCharsPerMinute,
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      },
+    ],
+    text: {
+      format: zodTextFormat(speechAnalysisSchema, "speech_analysis"),
+    },
+  });
+
+  return response.output_parsed;
 }

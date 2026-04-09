@@ -10,6 +10,7 @@ import {
   Volume2,
 } from "lucide-react";
 import { loadAISettings, synthesizeSpeech } from "../lib/ai";
+import { saveRecordingBlob } from "../lib/audioStore";
 import {
   formatClock,
   getStoredNumber,
@@ -38,6 +39,8 @@ export default function RehearsalPage() {
   const timerRef = useRef<number | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const currentSentenceRef = useRef<HTMLDivElement | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingMimeTypeRef = useRef("audio/webm");
 
   useEffect(() => {
     const savedScript = window.localStorage.getItem(STORAGE_KEYS.script) ?? "";
@@ -97,7 +100,7 @@ export default function RehearsalPage() {
       if (timerRef.current !== null) {
         window.clearInterval(timerRef.current);
       }
-      stopRecording();
+      void stopRecording({ persist: false });
       if (speechUrl) {
         URL.revokeObjectURL(speechUrl);
       }
@@ -111,7 +114,22 @@ export default function RehearsalPage() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new window.MediaRecorder(stream);
+      const preferredMimeType = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+      ].find((mimeType) => window.MediaRecorder.isTypeSupported?.(mimeType));
+      const recorder = preferredMimeType
+        ? new window.MediaRecorder(stream, { mimeType: preferredMimeType })
+        : new window.MediaRecorder(stream);
+
+      audioChunksRef.current = [];
+      recordingMimeTypeRef.current = recorder.mimeType || preferredMimeType || "audio/webm";
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
       recorderRef.current = recorder;
       recorder.start();
       setIsRecording(true);
@@ -121,17 +139,60 @@ export default function RehearsalPage() {
     }
   }
 
-  function stopRecording() {
-    if (!recorderRef.current) {
-      return;
+  async function stopRecording(options?: { persist?: boolean }) {
+    const recorder = recorderRef.current;
+    if (!recorder) {
+      return null;
     }
 
-    if (recorderRef.current.state !== "inactive") {
-      recorderRef.current.stop();
+    const persist = options?.persist ?? true;
+    const stream = recorder.stream;
+
+    const finalize = async () => {
+      stream.getTracks().forEach((track) => track.stop());
+      recorderRef.current = null;
+      setIsRecording(false);
+
+      const audioBlob = new Blob(audioChunksRef.current, {
+        type: recordingMimeTypeRef.current || recorder.mimeType || "audio/webm",
+      });
+
+      audioChunksRef.current = [];
+
+      if (!persist || audioBlob.size === 0) {
+        return null;
+      }
+
+      const audioBlobId = `rehearsal-${Date.now()}`;
+      await saveRecordingBlob(audioBlobId, audioBlob);
+
+      return {
+        audioBlobId,
+        audioMimeType: audioBlob.type || "audio/webm",
+        audioByteLength: audioBlob.size,
+        audioDurationSeconds: Math.max(1, Math.round(elapsedMilliseconds / 1000)),
+      };
+    };
+
+    if (recorder.state === "inactive") {
+      return finalize();
     }
-    recorderRef.current.stream.getTracks().forEach((track) => track.stop());
-    recorderRef.current = null;
-    setIsRecording(false);
+
+    return new Promise<{
+      audioBlobId: string;
+      audioMimeType: string;
+      audioByteLength: number;
+      audioDurationSeconds: number;
+    } | null>((resolve, reject) => {
+      recorder.addEventListener(
+        "stop",
+        () => {
+          void finalize().then(resolve).catch(reject);
+        },
+        { once: true },
+      );
+      recorder.stop();
+    });
   }
 
   async function handleStart() {
@@ -150,8 +211,8 @@ export default function RehearsalPage() {
     setIsPaused(true);
   }
 
-  function handleFinish() {
-    stopRecording();
+  async function handleFinish() {
+    const recordingMeta = await stopRecording({ persist: true });
 
     const results: RehearsalResults = {
       script,
@@ -161,6 +222,10 @@ export default function RehearsalPage() {
       sentences,
       pauseTimes,
       completedAt: new Date().toISOString(),
+      audioBlobId: recordingMeta?.audioBlobId,
+      audioMimeType: recordingMeta?.audioMimeType,
+      audioByteLength: recordingMeta?.audioByteLength,
+      audioDurationSeconds: recordingMeta?.audioDurationSeconds,
     };
 
     saveResults(results);
@@ -178,7 +243,7 @@ export default function RehearsalPage() {
       }
     }
 
-    stopRecording();
+    void stopRecording({ persist: false });
     navigate("/");
   }
 
